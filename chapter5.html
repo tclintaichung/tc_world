@@ -1,0 +1,439 @@
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chapter 5</title>
+    <link rel="stylesheet" type="text/css" href="style.css">
+</head>
+<body>
+<h1>第5章 GPIO 、中斷處理(ISR)</h1>
+<h2>5.1 一般數位輸出輸入函式</h2>
+<p>ESP32的GPIO腳位，分為一般GPIO與特殊功能GPIO，特殊功能GPIO主要用於SPI快閃記憶體、SD卡、UART、I2C、PWM、ADC、DAC等功能，使用時需注意。各腳位用途如下：<br>
+  <ul>
+    <li>GPIO0、GPIO2、GPIO4、GPIO5、GPIO12-15、GPIO25-27、GPIO32-33：一般GPIO</li>
+    <li>GPIO6-11：通常用於SPI快閃記憶體</li>
+    <li>GPIO34-39：僅輸入模式，同時不具備軟體設定提升或下降電阻</li>
+  </ul>
+</p>
+<h4><em>ESP32-S3 Super Mini開發板，可見的腳位僅18支(含電源輸出、GND)，因此可以使用腳位不多。</em></h4>
+<em>一般GPIO應用函式：</em>
+<ul>
+  <li>gpio_reset_pin：腳位預設為內部提升電阻致能、輸入與輸出模式禁能，1個引數：腳位。回傳esp_err_t，ESP_OK表示成功，ESR_ERR_INVALID_ARG表示失敗。</li>
+  <li>gpio_set_direction：設輸出或輸入模式，2個引數：腳位、模式，回傳esp_err_t訊息。主要模式有
+    <ul>
+      <li>GPIO_MODE_INPUT：輸入模式</li>
+      <li>GPIO_MODE_OUTPUT：輸出模式</li>
+    </ul>
+  </li>
+  <li>gpio_set_level：設定高或低準位，2個引數：腳位、模式，回傳esp_err_t訊息。</li>
+  <li>gpio_get_level：讀取腳位準位，1個引數：腳位，回傳整數，0或1。</li>
+  <li>gpio_set_pull_mode：設使用提升或下降電阻，2個引數：腳位、提升或下降模式。 主要模式有
+  <ul>
+    <li>GPIO_PULLUP_ONLY：使用內部提升電阻</li>
+    <li>GPIO_PULLDOWN_ONLY：使用內部下降電阻</li>
+  </ul>
+  </li>
+  <li>gpio_pullup_en：使提升電阻致能，1個引數：腳位，回傳esp_err_t訊息。</li>
+  <li>gpio_pullup_dis：使提升電阻禁能，1個引數：腳位，回傳esp_err_t訊息。</li>
+  <li>gpio_pulldown_en：使下降電阻致能，1個引數：腳位，回傳esp_err_t訊息。</li>
+  <li>gpio_pulldown_dis：使下降電阻禁能，1個引數：腳位，回傳esp_err_t訊息。</li>
+</ul> 
+
+<h3>例題5.1</h3>
+<p>1個按壓開關，使用ESP32的GPIO10，使用內部提升電阻，設LED，接330Ω電阻，再接GPIO11，按壓時內建LED亮，再按壓時LED暗。</p>
+<p><em>程式說明</em></p>
+<ul>
+  <li>內含標頭檔</li>
+  <ul>
+    <li>stdio.h：標準IO函式庫</li>
+    <li>freertos/FreeRTOS.h：FreeRTOS即時作業系統函式庫</li>
+    <li>freertos/task.h：FreeRTOS即時作業系統task函式庫</li>
+    <li>driver/gpio.h：GPIO函式庫</li>
+  </ul>
+  <li>函式gpio_init：腳位設定
+    <ul>
+      <li>GPIO11設為輸出模式，初始狀態為0</li>
+      <li>GPIO10設為輸入模式，啟用內部提升電阻</li>
+    </ul>
+  </li>
+  <li>CMakeLists.txt：位在main目錄下</li>
+  <pre>
+idf_component_register(SRCS "main.c"
+                       REQUIRES esp_driver_gpio)
+  </pre>
+  <li>app_main</li>
+    <ul>
+      <li>呼叫gpio_init</li>
+      <li>無窮迴圈，每圈延遲100ms，讀取GPIO10腳位狀態，同時利用布林變數LED記錄準位狀態，控制LED的開啟與關閉</li>
+    </ul>
+<pre>
+#include &lt;stdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/gpio.h"
+#define LED_PIN 11
+#define BUTTON_PIN 10
+
+void gpio_init() {
+  gpio_reset_pin(LED_PIN);
+  gpio_set_direction(LED_PIN, GPIO_MODE_OUTPUT);
+  gpio_set_level(LED_PIN, 0);
+  gpio_reset_pin(BUTTON_PIN);
+  gpio_set_direction(BUTTON_PIN, GPIO_MODE_INPUT);
+  gpio_set_pull_mode(BUTTON_PIN, GPIO_PULLUP_ONLY);
+  gpio_pullup_en(BUTTON_PIN);
+}
+
+void app_main(void) {
+  gpio_init();
+  bool LED = false;
+  while(1) {
+    if (gpio_get_level(BUTTON_PIN) == 0 && !LED) {
+      gpio_set_level(LED_PIN, 1);
+      LED = !LED;
+      printf("LED is ON!\n");
+    }
+    else if (gpio_get_level(BUTTON_PIN) == 0 && LED) {
+      gpio_set_level(LED_PIN, 0);
+      LED = !LED;
+      printf("LED is OFF!\n");
+    } 
+    vTaskDelay(100 / portTICK_PERIOD_MS);
+  }
+}
+</pre>
+</ul>
+
+<h2>5.2 GPIO中斷處理</h2>
+<p>藉GPIO腳位狀態改變觸發中斷處理，這是微控制器相當重要、效用很廣的工具。</p>
+<ul>
+  <li>中斷處理相關函式</li>
+    <ul>
+      <li>gpio_install_isr_service：安裝中斷服務ETS_GPIO_INTR_SOURCE ISR代碼。ISR即Interrupt Service Routine(中斷服務例行程序)的縮頭字。</li>
+      <li>gpio_isr_handler_add：針對每一中斷腳位新增ISR代碼。</li>
+      <li>gpio_isr_handler_remove：移除ISR代碼。</li>
+      <li>gpio_set_intr_type：設定中斷觸發型態，2個引數，腳位、觸發型態，其中觸發型態有</li>
+      <ul>
+        <li>GPIO_INTR_DISABLE：中斷觸發禁能</li>
+        <li>GPIO_INTR_POSEDGE：上緣觸發，即原本為低準位，轉為高準位時觸發</li>
+        <li>GPIO_INTR_NEGEDGE：下緣觸發，即原本為高準位，轉為低準位時觸發</li>
+        <li>GPIO_INTR_ANYEDGE：上緣、下緣觸發</li>
+        <li>GPIO_INTR_LOW_LEVEL：低準位觸發</li>
+        <li>GPIO_INTR_HIGH_LEVEL：高準位觸發</li>
+      </ul>
+      <li>gpio_intr_enable：中斷致能</li>
+      <li>gpio_intr_disable：中斷禁能</li>
+    </ul>
+  <li>在做中斷處理前須執行以下5個步驟：</li>
+    <ul>
+      <li>啟動中斷服務gpio_install_isr_service</li>
+      <li>設定觸發中斷處理GPIO腳位：</li>
+      <ul>
+        <li>設為輸入模式gpio_set_direction(GPIO pin, GPIO_MODE_INPUT)</li>
+        <li>使用內部提升或下降電阻(若使用外部電阻，免設定)</li>
+          <ul>
+            <li>gpio_set_pull_mode(GPIO pin, GPIO_PULLUP_ONLY或GPIO_PULLDOWN_ONLY</li>
+            <li>gpio_pullup_en或gpio_pulldown_en</li>
+          </ul>
+      </ul>
+      <li>設定觸發型態gpio_set_intr_type</li>
+      <li>新增中斷代碼gpio_isr_handler_add，同時完成中斷處理函式</li>
+      <li>中斷致能gpio_set_intr_type</li>
+    </ul>
+<h3>例題5.2</h3>
+<p>利用中斷處理重做例題5.1。</p>
+<p><em>程式說明</em></p>
+<ul>
+  <li>中斷處理代碼函式gpio_isr_handler：根據參數判定是哪一按壓開關按下</li>
+  <li>函式gpio_init：腳位設定，與例題5.1大致相同，另增觸發中斷處理設定，以gpio_set_intr_type設定觸發型態</li>
+    <ul>
+      <li>GPIO10為下緣觸發(GPIO_INTR_NEGEDGE)</li>
+      </ul>
+  <li>app_main：呼叫gpio_init，無窮迴圈，每圈延遲100ms</li>
+</ul>
+<pre>
+#include &lt;stdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/gpio.h"
+#define LED_PIN 11
+#define BUTTON_PIN 10
+#define ESP_INTR_FLAG_DEFAULT 0
+
+static int led_state = 0;
+
+static void gpio_isr_handler(void* arg) {
+  uint32_t gpio_num = (uint32_t) arg;
+  if (gpio_num == BUTTON_PIN && !led_state) {
+    led_state = !led_state;
+    gpio_set_level(LED_PIN, led_state);
+  }
+  else if (gpio_num == BUTTON_PIN && led_state) {
+    led_state = !led_state;
+    gpio_set_level(LED_PIN, led_state);
+  }
+}
+
+void gpio_init() {
+  gpio_reset_pin(LED_PIN);
+  gpio_set_direction(LED_PIN, GPIO_MODE_OUTPUT);
+  gpio_set_level(LED_PIN, 0);
+  gpio_reset_pin(BUTTON_PIN);
+  gpio_set_direction(BUTTON_PIN, GPIO_MODE_INPUT);
+  gpio_set_pull_mode(BUTTON_PIN, GPIO_PULLUP_ONLY);
+  gpio_set_intr_type(BUTTON_PIN, GPIO_INTR_NEGEDGE);
+  gpio_pullup_en(BUTTON_PIN);
+  gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
+  gpio_isr_handler_add(BUTTON_PIN, gpio_isr_handler, (void*) BUTTON_PIN);
+}
+
+void app_main(void) {
+  gpio_init();
+  while(1) {
+    vTaskDelay(100 / portTICK_PERIOD_MS);
+  }
+}
+</pre>
+
+<h3>例題5.3</h3>
+<p>利用HC-SR04P製作距離感測器。當按下按壓開關觸發中斷處理，開始量測距離。註：HC-SR04P規格如表，觸發HC-SR04P條件為Trig腳位連接ESP32 GPIO腳位，先低準位，轉高準位持續10us後，轉為低準位，接著Echo腳位接受訊號，累計高準位波寬Ticks數，轉換為時間，除以2乘上音速，即為距離。</p>
+<p>
+<em>HC-SR04P規格</em></p>
+<ul>
+  <li>工作電壓：3.3~5V</li>
+  <li>測距範圍：2cm~400cm</li>
+  <li>腳位</li>
+    <ul>
+      <li>VCC：電源正極</li>
+      <li>Trig：觸發訊號輸入腳位</li>
+      <li>Echo：回傳訊號輸出腳位</li>
+      <li>GND：接地</li>
+    </ul>
+  <li>觸發條件：Trig腳位需先為低準位，再轉為高準位持續10us後轉為低準位</li>
+  <li>回音訊號：高準位波寬</li>
+</ul>
+<p>
+<em>程式說明</em></p>
+<ul>
+  <li>CMakeLists.txt：位在main目錄下</li>
+  <pre>
+  idf_component_register(SRCS "hello_world_main.c"
+                       REQUIRES esp_driver_gpio esp_timer)
+  </pre>
+  <li>內含函式庫</li>
+    <ul>
+      <li>esp_timers.h：取得系統時間</li>
+      <li>rom/ets_sys.h：延遲微秒級時間</li>
+    </ul>
+  <li> gpio_init：設定腳位模式</li>
+    <ul>
+      <li>BUTTON_PIN (GPIO8)：輸入模式，使用內部提升電阻，上緣觸發中斷處理</li>
+      <li>TRIG_PIN (GPIO9)：輸出模式</li>
+      <li>ECHO_PIN (GPIO10)：輸入模式</li>
+    </ul>
+  <li>gpio_isr_handle：GPIO中斷處理函式</li>
+    <ul>
+      <li>函式屬性設為IRAM_ATTR，用於告知編譯器與連結器將函式程式碼放在IRAM(instruction RAM)中，而非快閃記憶體內，這在中斷處理中很重要，可以少掉快閃記憶體的存取時間延遲</li>
+      <li>避免按鈕彈跳誤發訊號，設按下超過DEBOUNCE_US微秒(即500000us)，才傳遞通知</li>
+      <li>呼叫vTaskNotifyGiveFromISR傳遞通知，第1引數為任務控制代碼hc_sr04p_handle，第2引數設為pdFALSE</li>
+    </ul>
+  <li>距離量測任務hc_sr04p_task：呼叫ulTaskNotifyTake等候通知，第1個引數設為pdTRUE，第2個引數設為portMAX_DELAY，收到中斷處理通知，即進入距離量測作業，先啟動HC-SR04P，再取得Echo腳位處於高準位的時段</li>
+      <ul>
+        <li>啟動HC-SR04P步驟</li>
+          <ul>
+            <li>gpio_set_level(TRIG_PIN, 0)：設定GPIO9低準位</li>
+            <li>esp_rom_delay_us(2000)：延遲2ms</li>
+            <li>gpio_set_level(TRIG_PIN, 1)：設定GPIO9高準位</li>
+            <li>esp_rom_delay_us(2000)：延遲10us</li>
+            <li>gpio_set_level(TRIG_PIN, 0)：設定GPIO9低準位</li>
+          </ul>
+
+        <li>根據Echo腳位高準位時段計算至待測物距離</li>
+          <ul>
+            <li>while (gpio_get_level(ECHO_PIN) == 0)：停止執行程式直到Echo腳位變為高準位</li>
+            <li>esp_timer_get_time函式：取得開始執行程式至此刻時間，單位為微秒</li>
+            <li>while (gpio_get_level(ECHO_PIN) == 1)：停止執行程式直到接收到回波，即Echo腳位由高準位降至低準位</li>
+            <li>再次取得系統時間：與前一次取得時間之差即為超音波去回間隔的時間，乘上音速，除以2，即可得到距離</li>
+          </ul>
+      </ul>
+  <li>app_main：呼叫gpio_init，產生任務hc_sr04p_task</li>
+<pre>
+#include &lt;stdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/gpio.h"
+#include "esp_timer.h"
+#include "rom/ets_sys.h"
+
+#define ESP_INTR_FLAG_DEFAULT 0
+#define BUTTON_PIN  8
+#define TRIG_PIN    9
+#define ECHO_PIN    10
+#define DEBOUNCE_US 500000
+
+static int64_t last_interrupt_time = 0;
+static TaskHandle_t hc_sr04p_handle;
+static const double sound_speed = 348.1; // based on 29 degrees of Celsius
+
+static void IRAM_ATTR gpio_isr_handler(void* arg) {
+  int64_t current_time = esp_timer_get_time();
+  if (current_time - last_interrupt_time > DEBOUNCE_US) {
+    last_interrupt_time = current_time;
+    vTaskNotifyGiveFromISR(hc_sr04p_handle, pdFALSE);
+  }
+}
+
+static void hc_sr04p_task(void* arg){
+  for(;;) {
+    if (ulTaskNotifyTake(pdTRUE, portMAX_DELAY)) {
+      gpio_intr_disable(BUTTON_PIN);
+      gpio_set_level(TRIG_PIN, 0);
+      esp_rom_delay_us(2000);
+      gpio_set_level(TRIG_PIN, 1);
+      esp_rom_delay_us(10);
+      gpio_set_level(TRIG_PIN, 0);
+      while (gpio_get_level(ECHO_PIN) == 0);
+      int64_t elapsed_time = esp_timer_get_time();
+      while (gpio_get_level(ECHO_PIN) == 1);
+      elapsed_time = esp_timer_get_time() -  elapsed_time;
+      double distance = (double) elapsed_time *  sound_speed / 2. * 1.e-4;
+      printf("The distance= %.2f cm\n", distance);
+      vTaskDelay(500/portTICK_PERIOD_MS);
+      gpio_intr_enable(BUTTON_PIN);
+    }
+  }
+}
+
+void gpio_init() {
+  gpio_reset_pin(BUTTON_PIN);
+  gpio_set_direction(BUTTON_PIN, GPIO_MODE_INPUT);
+  gpio_set_pull_mode(BUTTON_PIN, GPIO_PULLUP_ONLY);
+  gpio_pullup_en(BUTTON_PIN);
+  gpio_set_intr_type(BUTTON_PIN, GPIO_INTR_NEGEDGE);
+  gpio_intr_enable(BUTTON_PIN);
+  gpio_reset_pin(TRIG_PIN); 
+  gpio_set_direction(TRIG_PIN, GPIO_MODE_OUTPUT);
+  gpio_set_level(TRIG_PIN, 0);
+  gpio_reset_pin(ECHO_PIN); 
+  gpio_set_direction(ECHO_PIN, GPIO_MODE_INPUT);
+  gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
+  gpio_isr_handler_add(BUTTON_PIN, gpio_isr_handler, (void*) BUTTON_PIN);
+}
+
+void app_main(void){
+  gpio_init();
+  xTaskCreate(hc_sr04p_task, "dist. measure", 2048, NULL, 10, &hc_sr04p_handle);
+}
+</pre>
+</ul>
+<h2>5.3 溫濕度感測模組：DHT22</h2>
+<p>DHT22溫濕度感測模組使用相當普遍，價格低廉，它的量測範圍：相對濕度0~100%、溫度攝氏-40~80&#8451;，精準度2.0%、0.5&#8451;，電源3.3~6V。
+DHT22模組腳位：VCC、GND、DATA、NC，其中DATA腳位接ESP32 GPIO腳位。<br>
+
+有關DHT22相關函式庫，參考<a href="https://github.com/gosouth/DHT22/tree/master">https://github.com/gosouth/DHT22/tree/master</a>，請依據說明安裝程式，其作用原理亦有詳細解釋。
+</p>
+<ul>
+  <li>DHT22.h：DHT22感測器相關函式</li>
+  <li>DHT22.c：DHT22感測器實作，其中ets_delay_us改為esp_rom_delay_us</li>
+</ul>
+
+<h3>例題5.4</h3>
+<p>建立一個DHT22溫濕度感測系統，當按下按壓開關觸發中斷處理，即顯示溫濕度值。</p>
+註:此例題使用GPIO中斷處理，再傳遞通知給溫濕度感測任務。
+<p><em>程式說明</em></p>
+<p>
+<ul>
+  <li>CMakeLists.txt：位在專案目錄下</li>
+<pre>
+cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MINIMAL_BUILD ON)
+project(dht22)
+  </pre>
+  <li>CMakeLists.txt：位在main目錄下</li>
+  <pre>
+idf_component_register(SRCS "main.c" "DHT22.c"
+                       REQUIRES esp_driver_gpio esp_timer nvs_flash)
+  </pre>
+  <li>內含函式庫</li>
+    <ul>
+      <li>nvs_flash.h：非易失性快閃記憶體</li>
+      <li>esp_timers.h：取得系統時間</li>
+      <li>rom/ets_sys.h：延遲微秒級時間</li>
+      <li>DHT22.h：DHT22感測器相關函式</li>
+      <li>driver/gpio.h：GPIO驅動程式</li>
+    </ul>
+  <li>gpio_init：設定腳位模式</li>
+  <li>gpio_isr_handle：GPIO中斷處理函式</li>
+    <ul>
+      <li>函式屬性設為IRAM_ATTR</li>
+      <li>避免按鈕彈跳誤發訊號，設按下超過DEBOUNCE_US微秒(即500000us)，才傳遞通知</li>
+      <li>呼叫vTaskNotifyGiveFromISR傳遞通知，第1引數為任務控制代碼DHT22_task_handle，第2引數設為pdFALSE</li>
+    </ul>
+  <li>DHT_task：溫濕度感測任務函式</li>
+    <ul>
+      <li>無窮迴圈，呼叫ulTaskNotifyTake等候通知，第1個引數設為pdTRUE，第2個引數設為portMAX_DELAY</li>
+    </ul>
+  <li>app_main：</li>
+    <ul>
+      <li>呼叫nvs_flash_init函式，初始化非易失性快閃記憶體</li>
+      <li>呼叫gpio_init函式，初始化GPIO腳位</li>
+      <li>建立DHT_task溫濕度感測任務</li>
+    </ul>
+<pre>
+#include &ltstdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "driver/gpio.h"
+#include "DHT22.h"
+#include "esp_timer.h"
+#include "rom/ets_sys.h"
+#define ESP_INTR_FLAG_DEFAULT 0
+#define BUTTON_PIN  8
+#define DHT22_PIN   10
+#define DEBOUNCE_US 500000
+static TaskHandle_t DHT22_task_handle;
+static int64_t last_interrupt_time = 0;
+
+static void IRAM_ATTR gpio_isr_handler(void* arg) {
+  int64_t current_time = esp_timer_get_time();
+  if (current_time - last_interrupt_time > DEBOUNCE_US) {
+    last_interrupt_time = current_time;
+    vTaskNotifyGiveFromISR(DHT22_task_handle, pdFALSE);
+  }
+}
+
+void DHT_task(void *pvParameter) {
+  setDHTgpio(DHT22_PIN);
+  readDHT();
+  while(1) {
+    vTaskDelay(500/portTICK_PERIOD_MS);
+    if (ulTaskNotifyTake(pdTRUE, portMAX_DELAY)) {
+      printf( "Temp = %.1f\n",  getTemperature());
+      printf( "Humidity = %.1f\n",  getHumidity());
+    }
+  }
+}
+
+void gpio_init() {
+  gpio_reset_pin(BUTTON_PIN);
+  gpio_set_direction(BUTTON_PIN, GPIO_MODE_INPUT);
+  gpio_set_pull_mode(BUTTON_PIN, GPIO_PULLUP_ONLY);
+  gpio_pullup_en(BUTTON_PIN);
+  gpio_set_intr_type(BUTTON_PIN, GPIO_INTR_NEGEDGE);
+  gpio_intr_enable(BUTTON_PIN);
+  gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
+  gpio_isr_handler_add(BUTTON_PIN, gpio_isr_handler, (void*) BUTTON_PIN);
+}
+
+void app_main() {
+  nvs_flash_init();
+  gpio_init();
+  vTaskDelay( 1000 / portTICK_PERIOD_MS );
+  xTaskCreate( &DHT_task, "DHT_task", 2048, NULL, 5, &DHT22_task_handle);
+}
+</pre>
+</ul>
+</body>
+</html>

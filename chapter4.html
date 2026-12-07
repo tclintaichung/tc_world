@@ -1,0 +1,599 @@
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chapter 4</title>
+    <link rel="stylesheet" type="text/css" href="style.css">
+</head>
+<body>
+<h1>第4章 計時器、通知</h1>
+<p>計時器(timer)在微控制器應用扮演相當重要的角色。前面提到freeRTOS提供的vTaskDelay函式，用於延遲一定時間來實現計時功能
+。除此之外，另有2種計時器：GPTimer與ESP Timer，前者具有多種計時功能，後者為64位元高精度計時器，兩者主要的特色是在符合設定延遲時間後呼叫一函式，此函式稱為<strong>回呼函式(callback function)</strong>，具備更有彈性的應用。</p>
+<p>使用計時器前，可以開啟sdkconfig檔案查詢CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ，或呼叫函式esp_clk_tree_src_get_freq_hz，確知ESP32的CPU頻率。<strong>請勿更動sdkconfig內容，若須更改設定，請執行指令：$ idf.py menuconfig，進行修改。</strong></p>
+<img src="5.png" alt="" width="350px">
+<img src="6.png" alt="" width="350px">
+<h3>例題4.1</h3>
+<p>測試ESP32之CPU頻率。</p>
+<p><em>程式說明</em></p>
+<ul>
+  <li>內含esp_clk_tree.h</li>
+  <li>esp_clk_tree_src_get_freq_hz函式，回傳esp_err_t，3個引數：</li>
+  <ul>
+    <li>設定時鐘源，如SOC_MOD_CLK_CPU，表示CPU時鐘源</li>
+    <li>設定精準度，如ESP_CLK_TREE_SRC_FREQ_PRECISION_EXACT，表示正確頻率</li>
+    <li>傳址變數，更新數值，此數值為CPU頻率</li>
+  </ul>
+  <li>app_main函式</li>
+  <ul>
+    <li>宣告頻率變數freq_value</li>
+    <li>呼叫esp_clk_tree_src_get_freq_hz函式，取得CPU頻率</li>
+  </ul>
+<pre>
+#include &ltstdio.h&gt
+#include "esp_clk_tree.h"
+
+void app_main(void) {
+    uint32_t freq_value;
+    esp_clk_tree_src_get_freq_hz(SOC_MOD_CLK_CPU, ESP_CLK_TREE_SRC_FREQ_PRECISION_EXACT, &freq_value);
+    float cpu_freq_mhz = freq_value / 1000000.0f;
+    printf("Current CPU frequency: %ld Hz (%.2f MHz)\n", freq_value, cpu_freq_mhz);
+}
+</pre>
+</ul>
+<h2>4.1 GPTimer計時器</h2>
+<p>GPTimer (General-Purpose Timer)是ESP32計時器群周邊驅動器，它具有高解析度、靈活警報等特性。利用計時器計數值達預設值時稱為計時器警報(timer alarm)，藉此呼叫回呼函式。
+</p>
+<p>GPTimer計時器使用步驟：</p>
+<ol>
+  <li>設定計時器：利用gptimer_new_timer函式產生計時器，2個傳址引數 - 第1個為gptimer_config_t結構，第2個為取得的gptimer_handle_t控制代碼，前者為屬性有
+ </li>
+  <ul>
+    <li>clk_src：時脈來源，如GPTIMER_CLK_SRC_DEFAULT為GPTIMER預設時脈</li>
+    <li>direction：計數方向</li>
+    <ul>
+      <li>GPTIMER_COUNT_UP：向上計數</li>
+      <li>GPTIMER_COUNT_DOWN：向下倒數</li>  
+    </ul>
+    <li>resolution_hz：頻率，如1000000Hz，每一計數1us</li>
+    <li>例如
+    <pre>gptimer_config_t timer_config = {
+      .clk_src = GPTIMER_CLK_SRC_DEFAULT,
+      .direction = GPTIMER_COUNT_UP,     
+      .resolution_hz = 1000000,  
+};
+    </pre>
+</li>
+  </ul>
+</li>
+<li>警報回呼函式：當計數值達到預期時執行此回呼函式，函式型態為static bool IRAM_ATTR，有3個引數</li>
+<ul>
+  <li>計時器控制代碼</li>
+  <li>計時器警報事件資料指標</li>
+  <li>使用者資料指標</li>
+</ul>
+<li>註冊回呼函式：先設定gptimer_event_callbacks_t屬性on_alarm，即回呼函式名稱，再利用gptimer_register_event_callbacks函式註冊回呼函式，2個引數，分別為計時器控制代碼、gptimer_event_callbacks_t結構變數、與使用者傳遞數據(若無需，輸入NULL)。
+</li>
+<li>gptimer_set_alarm_action函式啟動計時器警報功能，2個引數 - 計時器控制代碼、警報配置資料結構，警報配置資料結構gptimer_alarm_config_t，屬性有</li>
+<ul>
+  <li>alarm_count：警告計數目標值</li>
+  <li>reload_count：重新計數起跳值</li>
+  <li>flags.auto_reload_on_alarm：布林值，警報發生後自動重新計數致能</li>
+</ul>
+<li>完成前面步驟，以gptimer_start啟動計時器。停用計時器，先利用gptimer_disable使計時器禁能，再以gptimer_del_timer回收計時器。</li>
+<li>應用：可以利用gptimer_get_raw_count函式取得當下計數值，也可以gptimer_set_raw_count函式設定計數值。
+
+</ol>
+<h3>例題4.2</h3>
+<p>利用GPTimer計時，每間隔1s改變狀態變數，0或1，分別顯示"Status: 0"或"Status: 1"，可以應用至控制LED亮暗。註：試用向上計數方式達到目標值，若採用1MHz，計數值由0開始達1000000，即為1s。
+</p>
+<p><em>程式說明</em></p>
+<ul>
+<li>內含driver/gptimer.h</li>
+<li>計時器初始化</li>
+<ul>
+  <li>計時器配置：預設計時器、時脈頻率1MHz、向上計數</li>
+  <li>回呼函式on_alarm_cb與控制代碼cbs註冊</li>
+  <li>警告器配置：警報計數值設為1000000，達標後歸零重新計數</li>
+</ul>
+ <li>CMakeLists.txt</li>
+ <ul>
+  <li>位在main目錄</li>
+  <pre>
+  idf_component_register(SRCS "main.c"
+                       REQUIRES esp_driver_gptimer)
+  </pre>
+ </ul>
+
+  <li>app_main函式</li>
+  <ul>
+    <li>呼叫timer_init</li>
+    <li>無窮迴圈，檢視previous_status與目前status是否不相同，顯示狀態，更新previous_status。每一迴圈延遲100ms，若無此延遲，ESP32會在執行幾次迴圈後重置。
+</li>
+  </ul>
+<pre>
+#include &ltstdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/gptimer.h"
+
+static int status = 1;
+
+static bool IRAM_ATTR on_alarm_cb(gptimer_handle_t timer, 
+                const gptimer_alarm_event_data_t *edata, void *user_data) {
+    status = 1 - status;
+    return pdTRUE;
+}
+
+void timer_init() {
+    gptimer_handle_t gptimer = NULL;
+    gptimer_config_t timer_config = {
+        .clk_src = GPTIMER_CLK_SRC_DEFAULT,
+        .direction = GPTIMER_COUNT_UP,
+        .resolution_hz = 1000000, // 1MHz, 1 tick=1us
+    };
+    gptimer_new_timer(&timer_config, &gptimer);
+
+    gptimer_event_callbacks_t cbs = {
+        .on_alarm = on_alarm_cb,
+    };
+    gptimer_register_event_callbacks(gptimer, &cbs, NULL);
+    gptimer_enable(gptimer);
+
+    gptimer_alarm_config_t alarm_config1 = {
+        .alarm_count = 1000000, 
+        .flags.auto_reload_on_alarm = true,
+    };
+    gptimer_set_alarm_action(gptimer, &alarm_config1);
+    gptimer_start(gptimer);
+}
+void app_main(void) {
+    int previous_status = 0;
+    timer_init();
+    while (1) {
+        if (previous_status != status) {
+            printf("Status: %d\n",status);
+            previous_status = status;
+        } 
+        vTaskDelay( 100/portTICK_PERIOD_MS);
+    }
+}
+</pre>
+<h3>例題4.3</h3>
+<p>利用GPTimer計時器模擬閃燈系統，前10s，每間隔1s改變狀態，0或1，接著10s，每間隔200ms改變狀態變數，根據狀態分別顯示"Status: 0; Count: *"或"Status: 1; Count: *"，0相當於燈暗、1相當於燈亮，產生不同閃燈頻率。試用向下計數方式達到目標值，若採用1MHz，計數值由2000000開始達1000000，即為1s。
+</p>
+<p><em>程式說明</em></p>
+<ul>
+<li>參數設定</li>
+<ul>
+  <li>計時器設定：direction設為GPTIMER_COUNT_DOWN</li>
+  <li>警報設定：reload_count設為2000000</li>
+</ul>
+<li>timer_init：計時器初始化，1個引數，計時器代碼指標。此函式與例題3.1稍有不同，其中計數目標值可以在計時器啟動後，進一步改變設定</li>
+<li>set_alarm_count：設定計數目標值，2個引數，1為目標值，另一個為計時器代碼指標。設定計時器配置，呼叫gptimer_set_alarm_action函式更改目標值</li>
+</ul>
+<pre>
+#include &ltstdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/gptimer.h"
+
+static int status = 0;
+
+static bool IRAM_ATTR on_alarm_cb(gptimer_handle_t timer, 
+                const gptimer_alarm_event_data_t *edata, void *user_data) {
+    status = 1 - status;
+    return pdTRUE;
+}
+void timer_init(gptimer_handle_t *gptimer) {
+    gptimer_config_t timer_config = {
+        .clk_src = GPTIMER_CLK_SRC_DEFAULT,
+        .direction = GPTIMER_COUNT_DOWN,
+        .resolution_hz = 1000000, // 1MHz, 1 tick=1us
+    };
+    gptimer_new_timer(&timer_config, gptimer);
+
+    gptimer_event_callbacks_t cbs = {
+        .on_alarm = on_alarm_cb,
+    };
+    gptimer_register_event_callbacks(*gptimer, &cbs, NULL);
+    gptimer_enable(*gptimer);
+    gptimer_start(*gptimer);
+}
+void app_main(void) {
+    gptimer_alarm_config_t alarm_config = {
+        .alarm_count = 1500000, 
+        .reload_count = 2000000,
+        .flags.auto_reload_on_alarm = true,
+    };
+    gptimer_handle_t gptimer = NULL;
+    int previous_status = 0;
+    int count = 0;
+    timer_init(&gptimer);
+    while (1) {
+        if (count == 0) {
+            alarm_config.alarm_count = 1000000;
+            gptimer_set_alarm_action(gptimer, &alarm_config);
+            count++;
+        }
+        if (previous_status != status) {
+            printf("Status: %d; Count: %d\n", status, count);
+            previous_status = status;
+            if (count == 20) {
+                count = 0;
+            } else if (count == 10) {
+                alarm_config.alarm_count = 1800000;
+                gptimer_set_alarm_action(gptimer, &alarm_config);
+                count++;
+            } else {
+                count++;
+            }
+        } 
+        vTaskDelay( 100/portTICK_PERIOD_MS);
+    }
+}
+</pre>
+<h2>4.3 ESP Timer</h2> 
+<p>ESP Timer具64位元高計時解析度，與GPTimer相較，使用上相當簡單，在應用前須設定計時器參數與回呼函式。</p>
+<p>使用ESP Timer方法：</p>
+<ol>
+  <li>程式除原有freertos函式庫外，需內含esp_timer.h。</li>
+  <li>設定計時器參數esp_timer_create_args_t，主要屬性有</li>
+  <ul>
+    <li>回呼函式位址</li>
+    <li>計時器名稱</li>
+  </ul>
+  <li>設定回呼函式，供計時器計時終了呼叫。回呼函式越精簡越好，以免影響計時器功能。</li>
+  <li>宣告計時器控制代碼esp_timer_handle_t變數。</li>
+  <li>呼叫esp_timer_create函式產生計時器，2個引數</li>
+  <ul>
+    <li>計時器參數位址</li>
+    <li>計時器控制代碼位址</li>
+  </ul>
+  <li>啟動計時器： 2種模式</li>
+  <ul>
+    <li>單次：呼叫esp_timer_start_once函式，2個引數，分別為計時器控制代碼、計時時間(單位為us)，計時終了呼叫回呼函式，停止計時器</li>
+    <li>重複：呼叫esp_timer_start_period函式，2個引數，分別為計時器控制代碼、計時週期(單位為us)，計時終了，呼叫回呼函式，反覆計時，直到呼叫esp_timer_stop</li>
+  </ul>
+  <li>呼叫esp_timer_get_time函式，取得計時器初始化至當下微秒數(us)。</li>
+  <li>呼叫esp_timer_stop函式停止計時，引數為計時器控制代碼。</li>
+  <li>呼叫esp_timer_delete函式刪除計時器，引數為計時器控制代碼。刪除前應先停止計時器。</li>
+</ol>
+<h3> 例題4.4</h3>
+<p>利用ESP Timer計時器重做例題4.2。</p>
+<p><em>程式說明</em></p>
+<ul>
+  <li>回呼函式control_LED_cb：更改LED_status值，相當設定LED準位</li>
+  <li>timer_init：計時器初始化，呼叫esp_timer_start_periodic，回呼函式control_LED_cb，計時時間為1000000us</li>
+  <li>CMakeLists.txt</li>
+  <pre>
+  idf_component_register(SRCS "hello_world_main.c"
+                       REQUIRES esp_timer)  
+  </pre>
+  <li>app_main</li>
+  <ul>
+    <li>呼叫timer_init</li>
+    <li>無窮迴圈，每迴圈延遲100ms</li>
+  </ul>
+  </ul>
+<pre>
+#include &ltstdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+
+static int LED_status = 1;
+static void control_LED_cb(void* arg);
+const uint64_t TIME_TOGO = 1000000;
+
+static void control_LED_cb(void* arg) {
+    LED_status = 1 - LED_status;
+}
+
+void timer_init() {
+    const esp_timer_create_args_t timer_args = {
+        .callback = &control_LED_cb,
+        .name = "control_LED"
+    };
+    esp_timer_handle_t LED_timer;
+    esp_timer_create(&timer_args, &LED_timer); 
+    esp_timer_start_periodic(LED_timer, TIME_TOGO);
+}
+
+void app_main(void){
+    int previous_status = 0;
+    timer_init();
+    while (1) {
+        if (previous_status != LED_status) {
+            printf("Status: %d\n",LED_status);
+            previous_status = LED_status;
+        } 
+        vTaskDelay( 100/portTICK_PERIOD_MS);
+    }
+}
+</pre>
+※與例題4.2相較，在timer_init程式可以簡化一些。
+<h2>4.4 任務通知、中斷處理通知</h2>
+<p>任務通知(task notification)，可以在任務間傳遞32位元通知或資料，無須運用佇列即可傳遞資料。另外利用計時器觸發中斷處理程序(Interrupt Service Routine；ISR)，在回呼函式中運用Task Notify傳遞通知與資料給特定任務。Task Notify與中斷處理相關函式：
+</p>
+<ol>
+  <li>xTaskNotify：傳遞通知，除發出通知，還可以傳送資料，3個引數</li>
+    <ul>
+      <li>xTaskToNotify：通知任務控制代碼</li>
+      <li>ulValue：隨通知傳送的資料</li>
+      <li>eAction：更新通知內容方式，設定參數</li>
+        <ul>
+          <li>eSetBits：設定位元</li>
+          <li>eIncrement：遞增</li>
+          <li>eDecrement：遞減</li>
+        </ul>
+    </ul>
+  <li>xTaskNotifyWait：等候通知，4個引數</li>
+    <ul>
+      <li>ulBitsToClearOnEntry：通知位元在等候狀態時清除</li>
+      <li>ulBitsToClearOnExit：通知位元在等候狀態結束時清除</li>
+      <li>ulValue：隨通知傳送的資料</li>
+      <li>xTicksToWait：等候時間，單位為tick</li>
+    </ul>
+  <li>xTaskNotifyIndexed：傳遞指標通知，除發出通知，還可以傳送資料，4個引數</li>
+    <ul>
+      <li>xTaskToNotify：通知任務控制代碼</li>
+      <li>uxIndexToNotify：通知陣列指標</li>
+      <li>ulValue：隨通知傳送的資料</li>
+      <li>eAction：更新通知內容方式，設定參數</li>
+    </ul>
+  <li>xTaskNotifyWaitIndexed：等候傳遞指標通知，5個引數</li>
+    <ul>
+      <li>uxIndexToNotify：通知陣列指標</li>
+      <li>ulBitsToClearOnEntry：通知位元在等候狀態時清除</li>
+      <li>ulBitsToClearOnExit：通知位元在等候狀態結束時清除</li>
+      <li>ulValue：隨通知傳送的資料</li>
+      <li>xTicksToWait：等候時間，單位為tick</li>
+    </ul>
+  <li>xTaskNotifyFromISR：中斷服務傳遞指標通知，除發出通知，還可以傳送資料，4個引數</li>
+    <ul>
+      <li>xTaskToNotify：通知任務控制代碼</li>
+      <li>ulValue：隨通知傳送的資料</li>
+      <li>eAction：更新通知內容方式</li>
+      <li>pxHigherPriorityTaskWoken：為BaseType_t型態，傳址引數，初始值為0，回傳pdTRUE或pdFALSE。如果傳遞通知任務解鎖，其優先次序將高於目前任務。也可以設為NULL</li>
+    </ul>
+  <li>xTaskNotifyIndexedFromISR：中斷服務傳遞指標通知，除發出通知，還可以傳送資料，5個引數</li>
+    <ul>
+      <li>xTaskToNotify：通知任務控制代碼</li>
+      <li>uxIndexToNotify：通知陣列指標</li>
+      <li>ulValue：隨通知傳送的資料</li>
+      <li>eAction：更新通知內容方式</li>
+      <li>pxHigherPriorityTaskWoken：回傳pdTRUE或pdFALSE</li>
+    </ul>
+  <li>vTaskNotifyGiveFromISR：中斷服務給定通知，2個引數</li>
+    <ul>
+      <li>xTaskToNotify：通知任務控制代碼</li>
+      <li>pxHigherPriorityTaskWoken：傳址引數，回傳pdTRUE或pdFALSE</li>
+    </ul>
+  <li>ulTaskNotifyTake：等候給定通知，2個引數，第1個引數設為pdTRUE，表示清除通知，第2個引數設為portMAX_DELAY，表示無限等待。</li>
+  </ul>
+</ol>
+<h3>例題4.5</h3>
+<p>建立2個任務，1個每間隔1s發出通知：單純遞增計數值，另1個等候通知並顯示接收到的通知。</p>
+<p><em>程式說明</em></p>
+<ul>
+  <li>任務函式sender_task：</li>
+    <ul>
+      <li>xTaskNotify(receiver_task_handle, 0, eIncrement)，任務控制代碼receiver_task_handle，第2個引數0表示無資料傳遞，第3個引數設定通知遞增</li>
+      <li>vTaskDelay(pdMS_TO_TICKS(1000))延遲1s</li>
+    </ul>
+  <li>任務函式receiver_task：</li>
+    <ul>
+      <li>xTaskNotifyWait(0, 0x00, &count, portMAX_DELAY)等候通知，回傳計數值count，第1、2個引數均設為0，表示不更動通知內容，等候時間portMAX_DELAY</li>
+      <li>printf("Receiver Task: Count = %lu\n", count)顯示計數值</li>
+    </ul>
+  <li>app_main函式</li>
+    <ul>
+      <li>產生2個任務sender_task和receiver_task，堆疊空間2048位元組，優先次序2，任務代碼sender_task_handle和receiver_task_handle</li>
+    </ul>
+</ul>
+<pre>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "stdio.h"
+
+static TaskHandle_t sender_task_handle;
+static TaskHandle_t receiver_task_handle;
+
+static void sender_task(void *pvParameters) {
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000)); 
+        if (xTaskNotify(receiver_task_handle, 0, eIncrement) == pdPASS) {
+            printf("Sender Task: Notification sent!\n");
+        } else {
+            printf("Sender Task: Failed to send!\n");
+        }
+    }
+}
+
+static void receiver_task(void *pvParameters) {
+    uint32_t count;
+    for (int i = 0; i < 10; i++) { 
+      xTaskNotifyWait(0, 0x00, &count, portMAX_DELAY);
+        printf("Receiver Task: Count = %lu\n", count);
+    }
+    vTaskDelete(NULL); // Delete the task after processing
+}
+
+void app_main(void) {
+    xTaskCreate(sender_task, "Sender Task", 2048, NULL, 2, &sender_task_handle);
+    xTaskCreate(receiver_task, "Receiver Task", 2048, NULL, 2, &receiver_task_handle);
+}
+</pre>
+<p>執行結果：顯示前4次結果</p>
+<div class="container">
+  <img src="8.png" alt="" width="200px"/> 
+</div>
+<p>註：xTaskNotifyWait(0, 0xFFFFFFFF, &count, portMAX_DELAY)，第2個引數均設為0xFFFFFFFF，清除通知內容，count值永遠等於1。</p>
+
+<h3>例題4.6</h3>
+<p>建立2個任務，1個每間隔1s發出3個通知：單純遞增計數值，另3個指標等候通知，依據指標顯示資料與計數值，顯示字串：。
+<ul>
+  <li>Signal Task: Green --&gt Count = 1,2,...</li>
+  <li>Signal Task: Yellow --&gt Count = 1,2,...</li>
+  <li>Signal Task: Red --&gt Count = 1,2,...</li>
+</ul>
+</p>
+
+<p><em>程式說明</em></p>
+<ul>
+  <li>任務函式control_task：</li>
+    <ul>
+      <li>xTaskNotifyIndexed(signal_task_handle, i, 0, eIncrement)，任務控制代碼signal_task_handle，i指標，第3個引數0表示無資料傳遞，第4個引數設定通知遞增</li>
+      <li>vTaskDelay(pdMS_TO_TICKS(1000))延遲1s</li>
+    </ul>
+  <li>任務函式signal_task：</li>
+    <ul>
+      <li>xTaskNotifyWaitIndexed(i%3, 0, 0x00, &count, portMAX_DELAY)等候指標通知i%3，回傳計數值count，第2、3個引數均設為0，表示不更動通知內容，等候時間portMAX_DELAY</li>
+      <li>printf("Signal Task: %s --&gt Count = %lu\n", task_names[i%3], count)顯示Green, Yellow, Red與計數值</li>
+    </ul>
+  <li>app_main函式</li>
+    <ul>
+      <li>產生2個任務signal_task和control_task，堆疊空間2048位元組，優先次序2，任務代碼signal_task_handle和NULL</li>
+    </ul>
+</ul>
+<pre>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "stdio.h"
+
+static TaskHandle_t signal_task_handle;
+
+static void control_task(void *pvParameters) {
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        for (int i = 0; i < 3; i++) {
+            if (xTaskNotifyIndexed(signal_task_handle, i, 0, eIncrement) == pdPASS) {
+                printf("Control Task: Notification sent!\n");
+            } else {
+                printf("Control Task: Failed to send!\n");
+            }
+        } 
+    }
+}
+
+static void signal_task(void *pvParameters) {
+    uint32_t count;
+    char *task_names[3] = {"Green", "Yellow", "Red"};
+    for (int i = 0; i < 30; i++) { 
+        xTaskNotifyWaitIndexed(i%3, 0, 0x00, &count, portMAX_DELAY);
+        printf("Signal Task: %s --> Count = %lu\n", task_names[i%3], count);
+    }
+    vTaskDelete(NULL); // Delete the task after processing
+}
+
+void app_main(void) {
+    xTaskCreate(signal_task, "Signal Task", 2048, NULL, 2, &signal_task_handle);
+    xTaskCreate(control_task, "Control Task", 2048, NULL, 1, NULL);
+}
+</pre>
+<p>註：本例題xTaskNotifyIndexed和xTaskNotifyWaitIndexed可延伸至交通號誌管制控制應用。</p>
+
+<h3>例題4.7</h3>
+<p>利用ESP TIMER計時器與Task Notify，設定每5s產生介於15至35的隨機整數temp，並通知任務根據該隨機數來改變一布林變數AC_status，改變原則為
+</p>
+<ul>
+  <li>temp &gt= 28：AC_status = true</li>
+  <li>temp &lt= 24：AC_status = false</li>
+  <li>26 &lt temp &lt 28：不變</li>
+</ul>
+<p>註：此例題係模擬冷氣機控制系統，在下一章GPIO，temp可藉溫濕度感測器取得溫度數據，AC_status可作為GPIO數位輸出的準位。
+</p>
+<p><em>程式說明</em></p>
+<ul>
+  <li>回呼函式control_AC_cb：</li>
+  <ul>
+    <li>產生介於15到35之間的隨機整數</li>
+    <li>呼叫xTaskNotifyIndexedFromISR傳送通知與隨機整數給control_AC_task
+  </li>
+  <li>函式my_timer_init</li>
+  <ul>
+    <li>設定每5s呼叫回呼函式control_AC_cb</li>
+    <li>呼叫esp_timer_start_periodic開始計時</li>
+  </ul>
+  <li>任務函式control_AC_task：無窮迴圈</li>
+  <ul>
+    <li>呼叫xTaskNotifyWaitIndexed檢查是否收到通知，回傳xResult</li>
+    <li>如果xResult等於pdPASS，表示得到通知，顯示隨機整數temp</li>
+    <li>判定temp，設定AC_status狀態值</li>
+  </ul>
+  <li>app_main函式</li>
+  <ul>
+    <li>呼叫my_timer_init初始化計時器</li>
+    <li>產生任務control_AC_task，堆疊空間2048位元組，優先次序10，任務代碼hdl_control_AC</li>
+  </ul>
+
+</ul>
+<pre>
+#include &ltstdio.h&gt
+#include &ltstdlib.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+#include &ltstdbool.h&gt
+#include &ltlimits.h&gt
+#define UPPER_TEMP  28
+#define LOWER_TEMP  24
+
+static TaskHandle_t hdl_control_AC;
+esp_timer_handle_t AC_timer;
+
+static void control_AC_cb(void *arg) {
+    uint32_t temp;
+    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+    temp = 15 + rand() % 20;
+    xTaskNotifyIndexedFromISR(hdl_control_AC, 
+                            0,
+                            temp, 
+                            eSetBits, 
+                            &xHigherPriorityTaskWoken);
+}
+
+void my_timer_init() {
+    uint64_t max_count = 5000000;
+    const esp_timer_create_args_t timer_args = {
+        .callback = &control_AC_cb,
+        .name = "control_AC"
+    };
+    esp_timer_create(&timer_args, &AC_timer);  
+    esp_timer_start_periodic(AC_timer, max_count);
+}
+
+static void control_AC_task(void *param) {
+    BaseType_t xResult;
+    const TickType_t xMaxBlockTime = 50/portTICK_PERIOD_MS;
+    static uint32_t temp;
+    static bool AC_status = false;
+
+    while (1) {
+        xResult = xTaskNotifyWaitIndexed( 0, 
+                                        pdFALSE,    
+                                        ULONG_MAX,     
+                                        &temp, 
+                                        xMaxBlockTime );
+        if (xResult == pdPASS) {
+            printf("Temp: %ld\n", temp);
+            if (temp >= UPPER_TEMP) {
+                AC_status = true;
+            } else if (temp <= LOWER_TEMP) {
+                AC_status = false;
+            } 
+            printf("My status: %d\n", AC_status);
+        }
+    }
+}
+
+void app_main(void) {
+    my_timer_init();
+    xTaskCreate(control_AC_task, "Control AC", 
+               2048, NULL, 10, &hdl_control_AC);
+}
+</pre>
+<p>後記：當然，「中斷處理通知」除了應用在計時器外，在GPIO中斷處理也可使用，這些內容將在下一章詳述。</p>
+
+</body>
+</html>

@@ -30,3 +30,10 @@ pre{
     border-left: 3px solid #00796b;
     overflow-x: auto;
 }
+.container {
+  display: flex;
+  margin: auto; /* Horizontal center */
+  align-items: center; /* Vertical center */
+  background-color: #f5eeee;
+  padding: 20px;
+}

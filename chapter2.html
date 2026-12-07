@@ -121,21 +121,9 @@ void app_main(void) {
   <p>啟動menuconfig</p>
   <p>$ idf.py menuconfig</p>
   <p>Component config --- > FreeRTOS --- > Kernel，設定configTASK_NOTIFICATION_ARRAY_ENTRIES大於1，範圍1至32。</p>
-  <li>xTaskNotify：傳遞通知，3個引數，僅一個通知，相當於xTaskNotifyIndexed之uxIndexToNotify設為0，其餘引數相同</li>
-  <li>xTaskNotifyWaitIndexed：等候指標通知，5個引數</li>
-  <pre>
-    • uxIndexToWaitOn：目標任務通知指標
-    • ulBitsToClearOnEntry：收到通知時清除通知相關位元，設為pdFALSE，表示不清除
-    • ulBitsToClearOnExit：通知取得資料後清除特定位元，設為0xFFFF或ULONG_MAX(此值定義在limits.h，即0xFFFFFFFFUL)，若設pdFALSE，表示不清除
-    • pulNotificationValue：隨通知傳送資料
-    • xTicksToWait：在阻擋狀態下最長等候通知時間
-  </pre>
-  <li>xTaskNotifyWait：等候一個通知，4個引數，相當於xTaskNotifyWaitIndexed之uxIndexToWaitOn設為0，其餘同</li>
-  <li>vTaskSuspendAll</li>
-  <li>xTaskResumeAll</li>
-  </ol>
+</ol>
 <h2>2.3 例題</h2>
-<h3>1. 例題2.1</h3>
+<h3>例題2.1</h3>
 <p>每隔1s顯示累增秒數，超過100s後歸零，重新計數。</p>
 <p><em>程式說明</em></p>
 <ul>
@@ -167,7 +155,7 @@ void app_main(void) {
 }
   </pre>
 </ul>  
-<h3>2. 例題2.2</h3>
+<h3>例題2.2</h3>
 <p>同時進行2個獨立任務，</p>
 <ul>
   <li>任務1：每間隔500ms顯示"Task 1 functioning: %d\n"</li>
@@ -207,10 +195,10 @@ void app_main(void) {
 </pre>
 </ul>
 <p>前一例題2個任務同時各自執行，互不相干，若它們之間需要傳遞資料，則可以利用Task Notify的功能，以下2個例題即是它的應用。
-<h3>3. 例題2.3</h3>
+<h3>例題2.3</h3>
 <p>使用2個任務：任務1每隔500 ms產生1個0~99的隨機整數，當產生10個後，利用xTaskNotify將平均值傳給任務2，接收到後顯示平均值。</p>
 <em>程式說明</em></p>
-<ol type="i"> 
+<ul> 
 <li>任務函式random_task：無窮迴圈，每圈延遲500ms。</li>
 <ul>
 <li>連續產生10個介於0到99隨機整數</li>
@@ -222,8 +210,8 @@ void app_main(void) {
 <li>呼叫xTaskNotifyWait檢查是否收到通知，回傳xResult</li>
 <li>若xResult等於pdPASS，表示得到通知，顯示平均值</li>
 </ul>
-<li>app_main函式：產生2個任務，堆疊空間2048位元組，優先次序10。</li>
-</ol>
+<li>app_main函式：產生2個任務，堆疊空間2048位元組，優先次序10</li>
+</ul>
 <pre>
 #include &ltstdio.h&gt
 #include "freertos/FreeRTOS.h"
@@ -269,12 +257,12 @@ void app_main(void) {
     2048, NULL, 10, &xHandlingTask);
 }
 </pre>
-<h3>4. 例題2.4</h3>
+<h3>例題2.4</h3>
 <p>
 使用3個任務：任務1每隔50 ms產生100個0~99的隨機整數，分別計算偶數、奇數個數，利用xTaskNotifyIndexed將偶數、奇數傳給任務2、任務3，接收到後顯示個數。註：指標0傳送通知給任務2，顯示偶數個數；指標1傳送通知給任務3，顯示奇數個數。
 </p>
 <p><em>程式說明</em></p>
-<ol type="i">
+<ul>
 <li>任務函式random_task：無窮迴圈，每圈延遲50ms</li>
     <ul>
       <li>連續產生100個介於0到99隨機整數</li>
@@ -286,17 +274,15 @@ void app_main(void) {
 
   <li>任務函式even_task：無窮迴圈，每圈延遲50ms</li>
     <ul>
-    <li>呼叫xTaskNotifyWaitIndexed檢查是否收到通知，回傳xResult</li>
-    <li>如果xResult等於pdPASS，表示得到通知，顯示累計偶數個數</li>
+      <li>呼叫xTaskNotifyWaitIndexed檢查是否收到通知，回傳xResult</li>
+      <li>如果xResult等於pdPASS，表示得到通知，顯示累計偶數個數</li>
     </ul>
-
   <li>任務函式odd_task：無窮迴圈，每圈延遲50ms</li>
     <ul>
-    <li>呼叫xTaskNotifyWaitIndexed檢查是否收到通知，回傳xResult</li>
-    <li>如果xResult等於pdPASS，表示得到通知，顯示累計奇數個數</li>
+      <li>呼叫xTaskNotifyWaitIndexed檢查是否收到通知，回傳xResult</li>
+      <li>如果xResult等於pdPASS，表示得到通知，顯示累計奇數個數</li>
     </ul>
-
-  <li>app_main函式：產生3個任務，堆疊空間2048位元組，random_task的優先次序12，其餘為10。</li>
+  <li>app_main函式：產生3個任務，堆疊空間2048位元組，random_task的優先次序12，其餘為10</li>
   <pre>
 #include &ltstdio.h&gt
 #include "freertos/FreeRTOS.h"
@@ -357,6 +343,6 @@ void app_main(void) {
     2048, NULL, 10, &hdl_odd_task);
 }
   </pre>
-</ol>
+</ul>
 </body>
 </html>
