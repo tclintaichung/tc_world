@@ -1,0 +1,50 @@
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chapter 7</title>
+    <link rel="stylesheet" type="text/css" href="style.css">
+</head>
+<body>
+<h1>第7章 WiFi 、MQTT</h1>
+<h2>7.1 WiFi</h2>
+<p>WiFi連線：分3個階段進行，完成這三個階段，將成功連上WiFi網路。</p>
+<ol>
+  <li>第1階段：初始化</li>
+  <ul>
+    <li>TCP/IP堆疊初始化：呼叫esp_netif_init函式</li>
+    <li>產生事件迴圈：呼叫esp_event_loop_create_default函式</li>
+    <li>產生WiFi station模式：呼叫esp_netif_create_default_wifi_sta函式</li>
+    <li>設定WiFi初始配置：呼叫WIFI_INIT_CONFIG_DEFAULT函式</li>
+    <li>WiFi初始化：呼叫esp_wifi_init函式</li>
+  </ul>
+    <li>第2階段：呼叫esp_event_handler_register函式，註冊事件代碼wifi_event_h，2個事件</li>
+      <ul>
+        <li>WIFI_EVENT：任何事件(ESP_EVENT_ANY_ID)發生均呼叫事件代碼</li>
+        <li>IP_EVENT：當取得IP時(IP_EVENT_STA_GOT_IP)呼叫事件代碼</li>
+  </ul>
+  <li>第3階段：連接WiFi</li>
+    <ul>
+      <li>WiFi配置設定：設定SSID與密碼</li>
+      <li>啟動WiFi連接：呼叫esp_wifi_start、esp_wifi_connect</li>
+    </ul>
+</ol>
+
+<h3>例題7.1</h3>
+例題7.1
+試利用ESP32連結所在位置的WiFi網路，同時顯示IP。
+
+    1. credential.h：定義所在位置的WiFi網路SSID與密碼。
+
+
+<h2>7.2 MQTT</h2>
+<p>在前一節中使用WebSocket伺服器，用戶端與伺服器維持連線狀態，ESP32可以適時更新量測數據，連線的所有用戶端都可以取得資訊；相對於HTTP伺服器需提出請求才可以獲得更新資料，這點是符合物聯網即時取得訊號的需求。這種方式因為用戶端與網頁伺服器之間必須保持連線，很明顯將出現過度使用網路資源的問題。當然這是一個典型魚與熊掌無法兼得的例子。但是如果用戶端與伺服器之間只是傳送少量資料，例如：溫濕度、含水率等幾個位元組的量測資料，可以使用更輕量的傳輸方式，即MQTT，它僅需在傳送訊息狀況時啟動，毋須始終保持連線。所謂MQTT(Message Queuing Telemetry Transport)，它是一個輕量、發布-訂閱、機器對機器的訊息佇列服務的網路協定( https://en.wikipedia.org/wiki/MQTT) ，藉由訂閱與發佈的方式取得所需資訊的傳輸方式，系統由3個腳色構成，即</p>
+<ul>
+  <li>訂閱者(Describer)</li>
+  <li>發布者(Publisher)</li>
+  <li>伺服器(Broker)，或稱為代理人</li>
+</ul> 
+<p>完成連線後，訂閱者訂主題，發布者發布主題，只要有任何相關的主題發布，伺服器會轉發給所有已訂閱該主題的訂閱者。通常，ESP32可以作為發布者或訂閱者，至於MQTT伺服器，可以在自己桌機上建立MQTT伺服器，或使用已有的網路資源，例如：ThingSpeak(https://thingspeak.com/ )、HiveMQ(https://www.hivemq.com/ )，本書使用ThingSpeak伺服器。有關MQTT內容，可參考物聯網實戰：CLOUD篇(林聖泉，2023))。
+</p>
+</body>
+</html>

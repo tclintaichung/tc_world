@@ -1,0 +1,444 @@
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chapter 6</title>
+    <link rel="stylesheet" type="text/css" href="style.css">
+</head>
+<body>
+<h1>第6章 FreeRTOS Part (III)：事件群、臨界區段、互斥鎖</h1>
+<h2>6.1 事件群</h2>
+<p>事件群(EventGroup)是FreeRTOS提供的一種同步機制，允許多個任務或中斷服務程序之間進行事件的同步操作。事件群使用位元來表示不同的事件，每個位元可以被設置或清除，從而表示不同的狀態。當特定的位元被設置時，相關的任務可以被喚醒或執行相應的操作。
+用一個淺顯例子租用銀行保管箱比擬EventGroup。保管箱的使用，需要2把鑰匙才可以打開保管箱，1把由租用人持有，另一把由管理員持有(這把是適用所有保管箱的萬能鑰匙)，必須2把同時插入鑰匙孔轉動後保管箱才可以開啟，任一方無法單獨開啟保管箱。而在EventGroup裡，有類似鑰匙的特定位元，以2個位元為例，2個位元都完成設定後，即可執行下一個行動，類似打開保險箱。
+EventGroup事件群的主要運用32位元中幾個特定位元，例如：第0到3個位元，在不同函式、中斷處理、或任務程式執行中，分別設定這些位元，當這些特定位元先後被設定，即可引發下一個行動，可用在多個任務同步作業。</p>
+<em>一般事件群相關函式：</em>
+<ol>
+  <li>xEventGroupCreate：產生一個新事件群，系統動態配置記憶體。回傳EventGroupHandle_t資料型態的事件群代碼。</li>
+  <li>xEventGroupCreateStatic：產生一個新事件群，配置靜態記憶體，引數為StaticventGroup_t暫存器指標</li>
+  <li>xEventGroupWaitBits：等候特定位元被設定，5個引數
+    <ul>
+      <li>第1個引數：事件群代碼</li>
+      <li>第2個引數：事件群特定位元</li>
+      <li>第3個引數xClearOnExit
+        <ul>
+          <li>pdTRUE：完成事件群後清除所有位元</li>
+          <li>pdFALSE：完成事件群後不清除位元</li>
+        </ul>
+      </li>
+      <li>第4個引數xWaitForAllBits
+        <ul>
+          <li>pdTRUE：所有特定位元均被設定，才確定完成事件</li>
+          <li>pdFALSE：只要一個位元被設定即完成事件群</li>
+        </ul>
+      </li>
+      <li>第5個引數xTicksToWait：等候時間，時間超過視為事件群未完成</li>
+    </ul>
+    ※中斷過程不允許呼叫此函式
+  </li>
+  <li>xEventGroupSetBits：設定事件群的位元，2個引數，第1個為事件群代碼，第2個常數資料型態EventBits_t將設定之位元。中斷過程不允許呼叫此函式。</li>
+  <li>xEventGroupClearBits：清除事件群的位元，2個引數，第1個為事件群代碼，第2個資料型態EventBits_t清除之位元。中斷過程不允許呼叫此函式。</li>
+  <li>xEventGroupGetBits：取得事件群特定位元目前狀態。</li>
+  <li>xEventGroupSync：用於各任務同步作業，4個引數，第1個為事件群代碼，第2個常數資料型態EventBits_t將設定之位元，第3個常數資料型態EventBits_t為特定等候位元，第4個為資料型態TickType_t事件等候時間。回傳設定位元組合。xEventGroupSync兼具xEventGroupSetBits與xEventGroupWaitBits功能。中斷過程不允許呼叫此函式。</li>
+  <li>xEventGroupSetBitsFromISR：中斷處理設定事件群的位元，3個引數，第1個為事件群代碼，第2個常數資料型態EventBits_t為將設定之位元，第3個引數pxHigherPriorityTaskWoken，若回傳pdTRUE，表示中斷結束前會完成位元設定，惟輸入時應設為pdFALSE。</li>
+  <li>xEventGroupGetBitsFromISR：中斷處理取得事件群的位元狀態，引數為事件群代碼</li>
+  <li>xEventGroupClearBitsFromISR：中斷處理清除事件群的位元，2個引數，第1個為事件群代碼，第2個資料型態EventBits_t將清除之位元</li>
+</ol>
+
+<h3>例題6.1</h3>
+<p>模擬4碼的腳踏車鏈條鎖，必須4碼都對才可以解鎖。先產生4位數的隨機數作為答案，利用1個任務產生隨機整數(0~9)，猜各個位數字，以另一個任務，核對4位數字都猜對後，顯示答案與總猜次數。
+</p>
+<p><em>程式說明</em></p>
+<ul>
+  <li>內含freertos/event_group.h</li>
+  <li>bingo函式：若符合答案呼叫此函式，顯示BINGO!!，總累積猜的次數</li>
+  <li>secret_number函式：產生4位數隨機數，利用bingo_set陣列存放個、十、百、千位數字</li>
+  <li>guess_task任務函式：產生隨機數0~9，核對個、十、百、千位數字，
+    <ul>
+      <li>若隨機數符合答案，分別呼叫xEventGroupSetBits設定BIT0、BIT1、BIT2、或BIT3位元</li>
+      <li>無窮迴圈，每一迴圈延遲0.2s</li>
+    </ul>
+  </li>
+  <li>bingo_task 任務函式：
+    <ul>
+      <li>呼叫xEventGroupWaitBits檢視BIT0、BIT1、BIT2、BIT3位元狀態。若4個都設定，即回傳值0x0F，表示答對，顯示答案與各任務累計使用總猜數</li>
+      <li>呼叫secret_number函式產生下一組隨機數</li>
+      <li>無窮迴圈，每一迴圈延遲0.2s</li>
+    </ul>
+  </li>
+  <li>app_main主程式：
+    <ul>
+      <li>呼叫secret_number產生1組4位數隨機整數</li>
+      <li>呼叫xEventGroupCreate函式，回傳事件群代碼bingo_group</li>
+      <li>產生2個任務guess_task、bingo_task，堆疊記憶體為2048位元組，優先次序均設為1</li> 
+    </ul>
+  </li>
+<pre>
+#include &ltstdio.h&gt
+#include &ltstdlib.h&gt
+#include &lttime.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/event_groups.h"
+#define  CONFIG_FREERTOS_HZ 100
+EventGroupHandle_t bingo_group;
+const int GUESS_GROUP[] = {BIT0, BIT1, BIT2, BIT3};
+static int bingo_set[4];
+static bool is_bingo[] = {false, false, false, false};
+static int count[4];
+
+static void bingo() {
+  int sum_count = 0;
+  printf("BINGO!!\n");
+  for (int i = 0; i < 4; i++) {
+    sum_count += count[i];
+    is_bingo[i] = false;
+    count[i] = 0;
+  } 
+  printf("Number:");
+  for (int i = 3; i >= 0; i--) {
+    printf("%d", bingo_set[i]);
+  }
+  printf("\nTotal guess times = %d\n", sum_count); 
+}
+
+void secret_number() {
+  int rand0;
+  srand(time(NULL));
+  rand0 = rand() % 10000;
+  for (int i = 0; i < 4; i++) {
+    bingo_set[i] = rand0 % 10;
+    rand0 /= 10; 
+  }
+}
+
+static void guess_task(void *param) {
+  int rand1;
+  srand(11);
+  for (int i = 0; i < 4; i++) {
+    count[i] = 0;
+  } 
+  while (true) {
+    rand1 = rand() % 10;
+    for (int i = 0; i < 4; i++) {
+      if (rand1 == bingo_set[i] && !is_bingo[i]) {
+        printf("%d: %d\n", i, rand1);
+        is_bingo[i] = true;
+        xEventGroupSetBits(bingo_group, GUESS_GROUP[i]);
+      } else count[i]++;
+    } 
+    vTaskDelay(200 / portTICK_PERIOD_MS);
+  }
+} 
+
+static void bingo_task(void *pvParameter) {
+  const TickType_t xTicksToWait = 100 / portTICK_PERIOD_MS;
+  EventBits_t uxBits;
+
+  while (1) {
+    uxBits = xEventGroupWaitBits(bingo_group, 
+                        GUESS_GROUP[0] | GUESS_GROUP[1] |
+                        GUESS_GROUP[2] | GUESS_GROUP[3],
+                        pdTRUE, pdTRUE, xTicksToWait);
+    if ( uxBits == 15 ) {
+      bingo(); 
+      secret_number();
+    }
+    vTaskDelay(200/ portTICK_PERIOD_MS);
+  }
+}
+
+void app_main() {
+  secret_number();
+  bingo_group = xEventGroupCreate();
+  xTaskCreate(guess_task, "guess 4 number", 2048, NULL, 1, NULL);
+  xTaskCreate(bingo_task, "bingo ..", 2048, NULL, 1, NULL);
+}
+</pre>
+
+<h2>6.2 臨界區段</h2>
+<p>「臨界區段」(Critical Section)指該區段的資源由該任務或函式獨享，其間中斷處理禁能，以確保資源不會被其他任務更動。運用臨界區段有3個步驟：</p>
+<em>運用臨界區段有3個步驟：</em>
+<ol>
+  <li>宣告自旋鎖(spin-lock)：假設自旋鎖變數名稱esp_spinlock</li>
+   <ul>
+    <li>靜態配置</li>
+      <ul>
+        <li>static portMUX_TYPE esp_spinlock = portMUX_INITIALIZER_UNLOCKED</li>
+      </ul>
+    <li>動態配置</li>
+      <ul>  
+        <li>portMUX_TYPE *esp_spinlock = malloc(sizeof(portMUX_TYPE))</li>
+        <li>portMUX_INITIALIZE(esp_spinlock)</li>
+      </ul>
+   </ul>
+  <li>進入臨界區段</li>
+    <ul>
+      <li>靜態配置</li>
+        <ul>
+          <li>taskENTER_CRITICAL(&esp_spinlock)</li>
+        </ul>
+      <li>動態配置</li>
+        <ul>
+          <li>taskENTER_CRITICAL(esp_spinlock)</li>
+        </ul>
+    </ul>
+  <li>離開臨界區段</li>
+    <ul>
+      <li>解除靜態配置</li>
+        <ul>
+          <li>taskEXIT_CRITICAL(&my_spinlock)</li>
+        </ul>
+      <li>解除動態配置</li>
+        <ul>
+          <li>taskEXIT_CRITICAL(my_spinlock)</li>
+        </ul>
+    </ul>
+</ol>
+<h3>例題6.2</h3>
+<p>活動會場人數管制系統，假設有2個入口、1個出口，以3個任務管控進出場人數：entrance_1_task、entrance_2_task、exit_task，其中entrance_1_task與entrance_2_task只允許進場，exit_task只出場，只要進出場事件發生，立刻更新會場總人數global_total，各任務中在臨界區段更動該變數，entrance_1_task每間隔1000ms進場1人，entrance_2_task每間隔500 ms進場1人，exit_task每間隔8000ms出場1人，當人數達800人，顯示Seats are full!與總執行時間。
+</p>
+<p><em>程式說明</em></p>
+<ul>
+  <li>任務entrance_1_task、entrance_2_task：動態配置自旋鎖esp_spinlock，進入臨界區段、累增global_total、離開臨界區段、顯示global_total值</li>
+  <li>任務exit_task：動態配置自旋鎖esp_spinlock，進入臨界區段、遞減global_total、離開臨界區段、顯示global_total值</li>
+  <li>app_main：產生3個任務entrance_1_task、entrance_2_task、exit_task</li>
+
+<pre>
+#include &ltstdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+#define MAX_TOTAL 800
+static int global_total = 0;
+static int64_t first_time = 0;
+
+
+static void entrance_1_task(void *param) {
+  portMUX_TYPE *esp_spinlock = malloc(sizeof(portMUX_TYPE));
+  portMUX_INITIALIZE(esp_spinlock);
+
+  while (1) {
+    if (global_total == MAX_TOTAL) {
+      printf("Seats are full!Total number of people: %d\n", global_total);
+      printf("Time taken to reach the limit: %.1lf seconds\n", (double) (esp_timer_get_time() - first_time)/1000000);
+      vTaskSuspendAll();
+    }
+    taskENTER_CRITICAL(esp_spinlock);
+    global_total++;
+    taskEXIT_CRITICAL(esp_spinlock);
+    printf("Global total (entrance 1): %d\n", global_total);
+    vTaskDelay(1000/portTICK_PERIOD_MS);
+  }
+}
+
+static void entrance_2_task(void *param) {
+  portMUX_TYPE *esp_spinlock = malloc(sizeof(portMUX_TYPE));
+  portMUX_INITIALIZE(esp_spinlock);
+
+  while (1) {
+    if (global_total == MAX_TOTAL) {
+      printf("Seats are full!Total number of people: %d\n", global_total);
+      printf("Time taken to reach the limit: %.1lf seconds\n", (double) (esp_timer_get_time() - first_time)/1000000);
+      vTaskSuspendAll();
+    }
+    taskENTER_CRITICAL(esp_spinlock);
+    global_total++;
+    taskEXIT_CRITICAL(esp_spinlock);
+    printf("Global total (entrance 2): %d\n", global_total);
+    vTaskDelay(500/portTICK_PERIOD_MS);
+  }
+}
+
+static void exit_task(void *param) {
+  portMUX_TYPE *esp_spinlock = malloc(sizeof(portMUX_TYPE));
+  portMUX_INITIALIZE(esp_spinlock);
+
+  while (1) {
+    if (global_total == MAX_TOTAL) {
+      printf("Seats are full!Total number of people: %d\n", global_total);
+      printf("Time taken to reach the limit: %.1lf seconds\n", (double) (esp_timer_get_time() - first_time)/1000000);
+      vTaskSuspendAll();
+    }
+    taskENTER_CRITICAL(esp_spinlock);
+    global_total--;
+    taskEXIT_CRITICAL(esp_spinlock);
+    printf("Global total (exit): %d\n", global_total);
+    vTaskDelay(8000/portTICK_PERIOD_MS);
+  }
+}
+void app_main(void) {
+  first_time = esp_timer_get_time();
+  xTaskCreate(entrance_1_task, "entrance 1", 2096, NULL, 10, NULL);
+  xTaskCreate(entrance_2_task, "entrance 2", 2096, NULL, 10, NULL);
+  xTaskCreate(exit_task, "exit", 2096, NULL, 10, NULL);
+}
+</pre>
+</ul>
+<em>執行結果：</em>
+<ul>
+<pre>
+Seats are full!Total number of people: 800
+Time taken to reach the limit: 278.0 seconds
+</pre>
+</ul>
+
+<h2>6.3 Semaphore</h2>
+<ol>
+  <li>何謂Semaphore</li>
+  <p>
+Semaphore一詞，字面翻譯為信號、號誌，在此主要用於任務同步化。「信號」或「號誌」很難完整凸顯同步的語意，因此本書在相關內容中，盡量使用英文「semaphore」表示。Semaphore是一個變數或抽象資料型態，用於控制多執行緒存取共同資源，以避免多工的作業系統在同步時的臨界區段出現問題，例如：發生競爭狀況 (race condition)造成錯誤問題，有計數號誌(counting semaphore)、二進位號誌(binary semaphore)等種類。(參考資料：<a href="https://en.wikipedia.org/wiki/Semaphore_(programming)" target="_blank">wiki/Semaphore_(programming)</a>)</p>
+<p>
+舉一停車場進出場管制系統例子說明，若一停車場最多可停車數20，如圖，當一輛車進場，可停車數減1變為19，隨後1輛車出場，可停車數加1變回20，這種屬於正常運作情形。如果出現2輛車幾乎同時進出停車場，假設當時可停車數為18，可能發生的情形：進場時系統將可停車數由原18減少至17，而在此同時出場時系統也取得原可用停車數18，增加1個停車位，兩情況先後更新可用停車數，前者是17，後者是19，而實際可停車數是18。這種情形就是在更新可停車數時，出現競爭狀況，造成可停車數錯誤。或許，讀者曾遇到進場後，竟無車位可停的局面。
+除了運用前一節提到自鎖臨界區段外，也可以使用Semaphore來防止臨界段出現競爭狀況發生。
+</p>
+<div style="text-align: center;">
+  <img src="9.png" width="400" height="300" alt="停車場進出場管制系統">
+</div>
+<p>FreeRTOS提供一些方法可以避免競爭狀況情形發生。我們討論其中3種方法：互斥鎖(Mutual Exclusion，縮寫Mutex)、二元信號(Binary Semaphore)、複數個信號(Semaphores)。</p>
+<ul>
+  <li>互斥鎖</li>
+<p>所謂「互斥鎖」，係應用在管理多執行緒共享一資源，例如：全域變數，當控制系統某一執行緒擁有該資源時，將會阻止其他執行緒動用該資源，直到釋放出資源，才由另一提出共享資源需求者接手。這樣的機制可以防止出現類似前述爭相讀寫共享全域變數的競爭狀況發生。使用Mutex的基本概念：「自取得Mutex開始到釋放為止，在這中間所涉及到的程式碼或全域變數，其他執行緒將無法讀寫或更改」。(參考<a href="https://en.wikipedia.org/wiki/Mutual_exclusion" target="_blank">Mutex</a>) 
+</p>
+<li>二元信號</li>
+<p>Binary Semaphore，與「互斥鎖」作用幾乎相同，只是它可以應用在中斷服務程式中。
+</p>
+<li>複數個信號</li>
+<p>可以視為複數個「互斥鎖」，相當於一定數量的資源，可以取用，取一個少一個，全部取完後，得有人釋放出資源，後面的人才可取得資源，它可以應用在中斷服務程式中。
+</p>
+</ul>
+  <li>Semaphore的使用</li>
+  <p>Freertos提供semaphore相關函式，可以應用前述3種方法的實作，semaphore的資料型態為SemaphoreHandle_t，使用的函式、常數均定義在freertos/semph.h。Semaphore相關函式：</p>
+<ul>
+  <li>xSemaphoreCreateMutex：產生一個Mutex，回傳Mutex代碼。此類semaphore實例繼承優先次序，取得Mutex，一定得在該任務歸還。不可用於中斷服務程式中</li>
+  <li>xSemaphoreCreateBinary：作用與xSemaphoreCreateMutex類似，也是產生一個Mutex，但它可以達到純淨同步(pure synchronization)，可以取得semaphore後，在其他任務裡釋放，不須在原取得semaphore任務中歸還。動態配置記憶體，同時，可以應用在中斷服務程式中</li>
+  <li>xSemaphoreCreateBinaryStatic：作用與xSemaphoreCreateBinary相同，只是須提供靜態記憶體，引數資料型態為static Semaphore_t</li>
+  <li>xSemaphoreCreateCounting：產生複數個semaphore，相當於這數量的資源可以分享，與xSemaphoreCreateBinary一樣可以達到純淨同步，可以應用在中斷服務程式中</li>
+  <li>uxSemaphoreGetCount：取得semaphore目前數量，如果為binary semaphore，數量則為1或0，引數為semaphore</li>
+  <li>xSemaphoreGive：釋放semaphore，引數為semaphore</li>
+  <li>xSemaphoreGiveFromISR：在中斷服務中釋放semaphore，2個引數，第1個為semaphore，第2個為signed BaseType_t資料型態的指標，例如： static BaseType_t *pxHigherPriorityTaskWoken，因semaphore可能被某任務阻擋，此函式呼叫API解除阻擋，如果回傳pdTRUE，表示爭取到semaphore</li>
+  <li>xSemaphoreTake：爭取semaphore，2個引數，第1個為semaphore，第2個為等候semaphore時間，設為0表示輪詢Mutex</li>
+  <li>xSemaphoreTakeFromISR：在中斷服務中爭取semaphore，引數與xSemaphoreGiveFromISR相同</li>
+</ul>
+</ol>
+
+
+<h3>例題6.3</h3>
+<p>停車場可停車數為20，進出口各設1個按壓開關，當按下入口開關，可停車數減1，當按下出口開關，可停車數增1。因車輛進出停車場可能同時發生，為避免無法正確更新可停車數，請應用「互斥鎖」更新數值。當可停車數為0時表示停車場已滿，不讓車輛進場直到有車輛出場，車輛須在入口處等候；若可停車數達停車場可停車總數，表示沒有車輛在停車場，不會發生出場情形。基本管理原則：
+<ul>
+  <li>車輛進場，可停車數減1</li>
+  <li>車輛出場，可停車數加1</li>
+  <li>可停車數為0時，不得進場</li>
+  <li>停車場全空時，不得出場，即無車可出場</li>
+</ul>
+</p>
+<p><em>程式說明</em></p>
+<p>運用ESP32建立停車場進出控制系統，分別由enter_parking_task、exit_parking_task兩個任務控制：根據車輛進出場，更新可停車數，顯示可停車數。其間藉由parking_number全域變數掌握停車場可停車數，進場減1、出場加1。使用「互斥鎖」避免2個任務各自讀寫parking_number，造成數量不符合。
+</p>
+<ul>
+  <li>內含函式庫：</li>
+  <ul>
+    <li>driver/gpio.h：GPIO標頭檔</li>
+    <li>freertos/queue.h：佇列相關函式庫</li>
+    <li>freertos/semphr.h：semaphore相關函式庫</li>
+  </ul>
+  <li>my_init_gpio函式：ESP32各GPIO腳位初始化</li>
+  <li>回呼函式parking_isr_handler_0、parking_isr_handler_1：當進場或出場按下按壓開關時執行的回呼函式，將GPIO編號存入佇列parking_queue。同時，使GPIO中斷服務暫停</li>
+  <li>enter_parking_task、exit_parking_task任務程式：更新全域變數parking_number</li>
+  <ul>
+    <li>呼叫xQueueReceive取得進場或出場按壓開關GPIO編號</li>
+    <li>如果按下進場開關，同時可停車數大於0，呼叫xSemaphoreTake，等候時間設為50ms，取得互斥鎖parking_status，parking_number減1。呼叫 xSemaphoreGive釋放互斥鎖</li>
+    <li>如果按下出場開關，同時可停車數小於總可停車數，呼叫xSemaphoreTake，等候時間設為50ms，取得互斥鎖parking_status，parking_number加1。呼叫 xSemaphoreGive釋放互斥鎖</li>
+    <li>每一次進出場完成，顯示目前可停車數，延遲500ms使按壓開關GPIO中斷致能，可以避免按壓開關的反彈現象</li>
+  </ul>
+  <li>app_main主程式：</li>
+  <ul>
+    <li>呼叫my_gpio_init設定腳位模式</li>
+    <li>產生長度10的佇列parking_queue供儲存按壓開關腳位</li>
+    <li>呼叫xSemaphoreCreateMutex產生互斥鎖parking_status</li>
+    <li>開始時呼叫xSemaphoreGive釋放互斥鎖parking_status</li>
+    <li>呼叫xTaskCreate產生任務enter_parking_task、exit_parking_task，記憶體設4096位元組、優先序設為10</li>
+  </ul>
+  <pre>
+#include &lt;stdio.h&gt
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "driver/gpio.h"
+#define MAX_PARKING             20
+#define CONFIG_FREERTOS_HZ     100
+#define ESP_INTR_FLAG_DEFAULT    0
+QueueHandle_t parking_queue;  
+static int parking_number = MAX_PARKING;
+static uint32_t button_pin[] = {GPIO_NUM_8, GPIO_NUM_10};
+SemaphoreHandle_t parking_status = NULL;
+const TickType_t xTicksToWait = ( TickType_t ) 50;
+static void parking_isr_handler_0(void *args) {
+    uint32_t pinNumber = (uint32_t) args;
+    gpio_intr_disable(pinNumber);
+    xQueueSendFromISR(parking_queue, &pinNumber, NULL);
+}
+static void parking_isr_handler_1(void *args) {
+    uint32_t pinNumber = (uint32_t) args;
+    gpio_intr_disable(pinNumber);
+    xQueueSendFromISR(parking_queue, &pinNumber, NULL);
+}
+void enter_parking_task(void *param) {
+    uint32_t pinNumber;
+    while (1) {
+        if (xQueueReceive(parking_queue, &pinNumber,
+            portMAX_DELAY)) {
+            if (pinNumber == button_pin[0] && parking_number > 0) {  
+                if(xSemaphoreTake(parking_status, xTicksToWait) == pdTRUE) {             
+                    parking_number--; // parking lots minus 1
+                    printf("Available parking lots = %d\n", parking_number);
+                    xSemaphoreGive(parking_status); 
+                }         
+            }
+            vTaskDelay(300/portTICK_PERIOD_MS);
+            gpio_intr_enable(pinNumber);
+        }
+    }
+}
+void exit_parking_task(void *param) {
+    uint32_t pinNumber;
+    while (1) {
+        if (xQueueReceive(parking_queue, &pinNumber, 
+            portMAX_DELAY)) {
+            if (pinNumber == button_pin[1] && parking_number < MAX_PARKING) { 
+                if(xSemaphoreTake(parking_status, xTicksToWait) == pdTRUE) {
+                    parking_number++; // parking lots plus 1
+                    printf("Available parking lots = %d\n", parking_number);
+                    xSemaphoreGive(parking_status);                    
+                }         
+            } 
+            vTaskDelay(300/portTICK_PERIOD_MS);
+            gpio_intr_enable(pinNumber);
+        }
+    }
+}
+
+void my_gpio_init() {
+    gpio_install_isr_service(ESP_INTR_FLAG_DEFAULT);
+    for (int i=0; i < 2; i++){
+        gpio_set_direction(button_pin[i], GPIO_MODE_INPUT);
+        gpio_set_pull_mode(button_pin[i], GPIO_PULLUP_ONLY);
+        gpio_pullup_en(button_pin[i]);
+        gpio_set_intr_type(button_pin[i], GPIO_INTR_NEGEDGE);
+        gpio_intr_enable(button_pin[i]);
+    }
+    gpio_isr_handler_add(button_pin[0], parking_isr_handler_0, (void*) button_pin[0]);
+    gpio_isr_handler_add(button_pin[1], parking_isr_handler_1, (void*) button_pin[1]);
+}
+
+void app_main(void) {
+    my_gpio_init(); 
+    parking_queue = xQueueCreate(10, sizeof(int));
+    parking_status = xSemaphoreCreateMutex();
+    xSemaphoreGive(parking_status);
+    xTaskCreate(enter_parking_task, "enter parking lots", 4096, NULL, 10, NULL);
+    xTaskCreate(exit_parking_task, "exit parking lots", 4096, NULL, 10, NULL);
+}
+  </pre>
+</ul>
+</body>
+</html>

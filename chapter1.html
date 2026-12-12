@@ -154,16 +154,26 @@ $ idf.py -p /dev/ttyACM0 flash
 <li>ESP-IDF安裝</li>
 <ul>
   <li>ESP-IDF圖塊出現在左側選單</li>
-  <li>點擊COMMANDS>>Advanced>>Open ESP-IDF Installation Manager</li>
+  <li>點擊Command Palette >> Advanced>>Open ESP-IDF Installation Manager</li>
+  <ul>
+    <li>快速鍵Ctrl+Shift+P可以直接看到Command Palette</li>
+  </ul>
   <li>進行ESP-IDF安裝，過程中會提出一連串問題，如ESP32型號、安裝目錄等，第一次安裝，可以直接一路按Enter</li>
   <li>一旦安裝完成，可以依據應用需求建立專案，編輯程式</li>
 </ul>
 <li>產生專案</li>
-<ul>
-  <li>點選COMMANDS>>Advanced>>New Project Wizard，可以選系統提供的範例，如blink</li>
-  <li>或是選擇空專案，自己建立專案</li>
-  <li>通常利用這種方式，頗為費時。建議使用Command Line方式建立專案，然後再利用VS Code進行編輯程式</li>
-</ul>
+  <ul>
+    <li>點選Command Palette >> Advanced>>New Project Wizard，可以選系統提供的範例，如blink</li>
+    <li>或是選擇空專案，自己建立專案</li>
+    <ul>
+      <li>點選Command Palette >> ESP-IDF: New Project</li>
+      <li>使用ESP-IDF Template >> sample_project</li>
+      <li>按下create project using template sample_project</li>
+      <li>選擇專案名稱、專案路徑、ESP32型號</li>
+      <img src="40.png" alt="" width="400" />
+    </ul>
+  </ul>
+  <li>使用Command Line方式建立專案，然後再利用VS Code進行編輯程式，此方式較有彈性。</li>
 </ol>
 <h3>例題 1.1</h3>
 <p>利用ESP32-S3開發板執行在終端機顯示Hello ESP-IDF!字串任務。</p>
